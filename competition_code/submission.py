@@ -260,19 +260,20 @@ LAUNCH_THR = float(os.environ.get("ROAR_LAUNCH_THR", 1.0))
 # `gear = max(1, int(speed/60))` is commented "gears do not appear to have an
 # impact" - never actually measured. GEAR_DIV changes that divisor.
 GEAR_DIV = float(os.environ.get("ROAR_GEAR_DIV", 60.0))
+# Standing start.  The runner spawns the car with automatic gears, and from
+# rest the gearbox takes 31 ticks (1.55 s) to engage first gear: the car sits
+# still at full throttle.  Selecting reverse for the first ticks of the race
+# makes it engage a forward gear at once on release; the car never moves
+# backwards and starts rolling forward ~25 ticks sooner.
+START_REVERSE_TICKS = int(os.environ.get("ROAR_START_REVERSE_TICKS", 1))
 
-# Section-3 entry (waypoints 800-801).  The car arrives at 163.7-165.3 km/h.
-# Originally one full-brake tick fired at >= 162 km/h, i.e. on every lap.
-# Skipping it is ~0.1 s faster, but a lap that arrives hot (165.2 km/h)
-# without it runs into the fence, so on laps 2-3 the brake fires only from
-# 165 km/h.  Lap 1 (first arrival from the standing start) also crashed once
-# without the brake at 164.6 km/h, so lap 1 keeps the original 162 km/h.
-# The 0.95 steering multiplier keeps its original 162 km/h threshold.
-S3_BRAKE_SPD = float(os.environ.get("ROAR_S3_BRAKE_SPD", 165.0))
-S3_BRAKE_SPD_L1 = float(os.environ.get("ROAR_S3_BRAKE_SPD_L1", 162.0))
+S3_BRAKE_SPD = float(os.environ.get("ROAR_S3_BRAKE_SPD", 162.0))
 S3_SLOW_SPD = float(os.environ.get("ROAR_S3_SLOW_SPD", 160.0))
-S3_MULT_SPD = float(os.environ.get("ROAR_S3_MULT_SPD", 162.0))
 WP2381_SPD = float(os.environ.get("ROAR_WP2381_SPD", 257.0))
+# Section-2 chicane guard (see the run loop): brake this many ticks if wp 634
+# is reached above this speed without the normal hard brake.
+S2_GUARD_V = float(os.environ.get("ROAR_S2_GUARD_V", 178.0))
+S2_GUARD_TICKS = int(os.environ.get("ROAR_S2_GUARD_TICKS", 3))
 
 
 def dist_to_waypoint(location, waypoint: roar_py_interface.RoarPyWaypoint):
@@ -648,9 +649,8 @@ class RoarCompetitionSolution:
         
         if self.current_waypoint_idx in [800, 801]:
             self.s3_mult = 0.85
-            if current_speed_kmh >= S3_MULT_SPD:
+            if current_speed_kmh >= S3_BRAKE_SPD:
                 self.s3_mult = 0.95
-            if current_speed_kmh >= (S3_BRAKE_SPD_L1 if self.lapNum == 1 else S3_BRAKE_SPD):
                 if not self.previous_brake:
                     throttle = 0
                     brake = 1
@@ -727,6 +727,29 @@ class RoarCompetitionSolution:
         if self.current_waypoint_idx in [2383, 2384, 2385]:
             self.previous_brake = False
 
+        # Section-2 chicane guard.  Every normal lap brakes hard for 2-4 ticks
+        # around waypoint 627 and reaches wp 640 at <= 176 km/h.  A lap that
+        # comes off section 1 a little slow can miss that brake altogether
+        # (only the light 0.6 phase fires), reaches wp 640 at 181-183 km/h and
+        # hits the chicane fence (both chicane crashes seen in testing).  If wp
+        # 634 is reached with no hard brake since wp 615, brake as a normal lap
+        # would.  Never fires on a normal lap; a forced missed brake crashed 4/4
+        # without it and was rescued 24/24 laps with it.
+        if self.current_section == 2:
+            w = self.current_waypoint_idx
+            if w < 615:
+                self._s2_hard = False
+                self._s2_force = 0
+            elif w <= 645:
+                if brake >= 0.99:
+                    self._s2_hard = True
+                nf = getattr(self, "_s2_force", 0)
+                if (not getattr(self, "_s2_hard", False) and w >= 634 and nf < S2_GUARD_TICKS
+                        and (nf > 0 or current_speed_kmh > S2_GUARD_V)):
+                    throttle, brake = 0, 1
+                    self._s2_force = nf + 1
+                    print(f"S2 GUARD brake {nf + 1} at wp {w} {current_speed_kmh:.1f} km/h")
+
         if LAUNCH_TICKS and self.num_ticks <= LAUNCH_TICKS:
             throttle = min(throttle, LAUNCH_THR)
 
@@ -742,7 +765,7 @@ class RoarCompetitionSolution:
             "steer": steer_value,
             "brake": np.clip(brake, 0, 1),
             "hand_brake": 0,
-            "reverse": 0,
+            "reverse": 1 if self.num_ticks <= START_REVERSE_TICKS else 0,
             "target_gear": gear,  # Gears do not appear to have an impact on speed
         }
         
