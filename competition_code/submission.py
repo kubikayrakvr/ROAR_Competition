@@ -261,8 +261,17 @@ LAUNCH_THR = float(os.environ.get("ROAR_LAUNCH_THR", 1.0))
 # impact" - never actually measured. GEAR_DIV changes that divisor.
 GEAR_DIV = float(os.environ.get("ROAR_GEAR_DIV", 60.0))
 
-S3_BRAKE_SPD = float(os.environ.get("ROAR_S3_BRAKE_SPD", 162.0))
+# Section-3 entry (waypoints 800-801).  The car arrives at 163.7-165.3 km/h.
+# Originally one full-brake tick fired at >= 162 km/h, i.e. on every lap.
+# Skipping it is ~0.1 s faster, but a lap that arrives hot (165.2 km/h)
+# without it runs into the fence, so on laps 2-3 the brake fires only from
+# 165 km/h.  Lap 1 (first arrival from the standing start) also crashed once
+# without the brake at 164.6 km/h, so lap 1 keeps the original 162 km/h.
+# The 0.95 steering multiplier keeps its original 162 km/h threshold.
+S3_BRAKE_SPD = float(os.environ.get("ROAR_S3_BRAKE_SPD", 165.0))
+S3_BRAKE_SPD_L1 = float(os.environ.get("ROAR_S3_BRAKE_SPD_L1", 162.0))
 S3_SLOW_SPD = float(os.environ.get("ROAR_S3_SLOW_SPD", 160.0))
+S3_MULT_SPD = float(os.environ.get("ROAR_S3_MULT_SPD", 162.0))
 WP2381_SPD = float(os.environ.get("ROAR_WP2381_SPD", 257.0))
 
 
@@ -639,8 +648,9 @@ class RoarCompetitionSolution:
         
         if self.current_waypoint_idx in [800, 801]:
             self.s3_mult = 0.85
-            if current_speed_kmh >= S3_BRAKE_SPD:
+            if current_speed_kmh >= S3_MULT_SPD:
                 self.s3_mult = 0.95
+            if current_speed_kmh >= (S3_BRAKE_SPD_L1 if self.lapNum == 1 else S3_BRAKE_SPD):
                 if not self.previous_brake:
                     throttle = 0
                     brake = 1
