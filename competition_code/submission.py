@@ -274,6 +274,13 @@ WP2381_SPD = float(os.environ.get("ROAR_WP2381_SPD", 257.0))
 # is reached above this speed without the normal hard brake.
 S2_GUARD_V = float(os.environ.get("ROAR_S2_GUARD_V", 178.0))
 S2_GUARD_TICKS = int(os.environ.get("ROAR_S2_GUARD_TICKS", 3))
+# Section-1 late-bite fix (see the run loop): extra full-brake ticks added at
+# the first chicane when the brakes took effect a tick late.  0 = off.
+S1_LATE_TICKS = int(os.environ.get("ROAR_S1_LATE_TICKS", 1))
+S1_LATE_DV = float(os.environ.get("ROAR_S1_LATE_DV", -0.5))
+# Test switch: drop the first commanded hard-brake tick at the first chicane
+# (throttle stays on), which reproduces a late bite.  Off in competition.
+S1_TEST_LATE = os.environ.get("ROAR_S1_TEST_LATE", "0") == "1"
 
 
 def dist_to_waypoint(location, waypoint: roar_py_interface.RoarPyWaypoint):
@@ -735,6 +742,41 @@ class RoarCompetitionSolution:
         # 634 is reached with no hard brake since wp 615, brake as a normal lap
         # would.  Never fires on a normal lap; a forced missed brake crashed 4/4
         # without it and was rescued 24/24 laps with it.
+        # Section-1 late-bite fix.  The first chicane brakes from ~246 km/h
+        # (239 on lap 1) at wp ~390.  On a normal lap the car has lost >= 1.0
+        # km/h three ticks after the first hard-brake command; about 1 lap in
+        # 400 the brakes bite a tick late and it is still at +0.2..+0.3.  The
+        # controller then releases on its usual tick ~4 km/h too fast, the car
+        # slides to ~28 deg slip and leaves section 1 slow (+1 s, and the
+        # setup for the section-2 chicane crash).  Make up the lost tick: hold
+        # full brake for S1_LATE_TICKS more ticks when the controller releases.
+        if self.current_section == 1 and (S1_LATE_TICKS > 0 or S1_TEST_LATE):
+            w = self.current_waypoint_idx
+            if w < 370:
+                self._s1_on = None
+                self._s1_late = False
+                self._s1_extra = 0
+                self._s1_dropped = False
+            elif w <= 430:
+                on = getattr(self, "_s1_on", None)
+                if on is None and brake >= 0.99 and current_speed_kmh > 230:
+                    self._s1_on = on = (self.num_ticks, current_speed_kmh)
+                    if S1_TEST_LATE and not getattr(self, "_s1_dropped", False):
+                        self._s1_dropped = True
+                        throttle, brake = 1, 0
+                        print(f"S1 TEST dropped brake at wp {w}")
+                if on is not None and self.num_ticks == on[0] + 3:
+                    dv = current_speed_kmh - on[1]
+                    self._s1_late = dv > S1_LATE_DV
+                    if self._s1_late:
+                        print(f"S1 LATE bite: dv3 {dv:+.2f} km/h at wp {w}")
+                ne = getattr(self, "_s1_extra", 0)
+                if (getattr(self, "_s1_late", False) and on is not None
+                        and self.num_ticks > on[0] + 3 and brake < 0.99 and ne < S1_LATE_TICKS):
+                    throttle, brake = 0, 1
+                    self._s1_extra = ne + 1
+                    print(f"S1 LATE extra brake {ne + 1} at wp {w} {current_speed_kmh:.1f} km/h")
+
         if self.current_section == 2:
             w = self.current_waypoint_idx
             if w < 615:
